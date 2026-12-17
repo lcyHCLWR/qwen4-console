@@ -39,6 +39,8 @@ window.__ModuleLoader__.load({
         version: '版本',
         uptime: '运行时长',
         residentTag: '驻留中',
+        modelPick: '选择模型',
+        modelPickHint: '一次只展开一个模型的设置：选中哪个就显示哪个（加载/卸载与全部参数都跟着切换）',
         offlineTag: '未驻留',
         unloadModel: '卸载此模型',
         unloaded: '模型已卸载，引擎已停止',
@@ -230,6 +232,8 @@ window.__ModuleLoader__.load({
         uptime: 'Uptime',
         residentTag: 'Resident',
         offlineTag: 'Not resident',
+        modelPick: 'Select model',
+        modelPickHint: 'One model expanded at a time: pick a model to show its settings and actions',
         unloadModel: 'Unload this model',
         unloaded: 'Model unloaded, engine stopped',
         stopUnloadHint: 'Stopping unloads every loaded model (single instance); reload by starting again',
@@ -868,6 +872,7 @@ window.__ModuleLoader__.load({
       const [settings, setSettings] = React.useState(null)
       const [status, setStatus] = React.useState(null)
       const [forms, setForms] = React.useState({})
+      const [selKey, setSelKey] = React.useState(null)
       const [busy, setBusy] = React.useState({})
       const [tests, setTests] = React.useState({})
       const [toast, setToast] = React.useState(null)
@@ -1548,32 +1553,52 @@ window.__ModuleLoader__.load({
           ? h(DiagCard, { t, status, diag, entry: settings.models.find((m) => m.key === diag.key) })
           : null,
 
-        /* 模型卡片 */
+        /* 模型卡片：选择框 + 选中模型的设置（两张卡折叠成一张，省地方） */
         settings
-          ? h('div', { className: 'q4c-grid' }, settings.models.map((entry) =>
-            h(ModelCard, {
-              key: entry.key,
-              t,
-              entry: {
-                ...entry,
-                kvDtypes: settings.kvDtypes,
-                efforts: settings.efforts,
-              },
-              status,
-              form: forms[entry.key] ?? { context: '', kvResident: '', concurrency: '', speculative: '', maxTokens: '', hostPoolMib: '', prefixCacheMib: '', visionTower: 'ram', kvDtype: 'i8', thinking: true, effort: '' },
-              onFormChange: (field, value) => onFormChange(entry.key, field, value),
-              onAction: (action, payload) => onAction(entry.key, action, payload),
-              busy: {
-                apply: busy.apply?.[entry.key] === true,
-                restore: busy.restore?.[entry.key] === true,
-                load: busy.load?.[entry.key] === true,
-                hot: busy.hot?.[entry.key] === true,
-                test: busy.test?.[entry.key] === true,
-              },
-              pendingPhase: pending?.key === entry.key ? pending.phase : null,
-              loadProgress: pending?.key === entry.key ? loadProgress : null,
-              testResult: tests[entry.key] ?? null,
-            })))
+          ? (() => {
+              const residentModel = settings.models.find((m) => status?.online === true && status?.model === m.name)
+              const sel = settings.models.find((m) => m.key === selKey) ?? residentModel ?? settings.models[0]
+              const card = (entry) =>
+                h(ModelCard, {
+                  key: entry.key,
+                  t,
+                  entry: {
+                    ...entry,
+                    kvDtypes: settings.kvDtypes,
+                    efforts: settings.efforts,
+                  },
+                  status,
+                  form: forms[entry.key] ?? { context: '', kvResident: '', concurrency: '', speculative: '', maxTokens: '', hostPoolMib: '', prefixCacheMib: '', visionTower: 'ram', kvDtype: 'i8', thinking: true, effort: '' },
+                  onFormChange: (field, value) => onFormChange(entry.key, field, value),
+                  onAction: (action, payload) => onAction(entry.key, action, payload),
+                  busy: {
+                    apply: busy.apply?.[entry.key] === true,
+                    restore: busy.restore?.[entry.key] === true,
+                    load: busy.load?.[entry.key] === true,
+                    hot: busy.hot?.[entry.key] === true,
+                    test: busy.test?.[entry.key] === true,
+                  },
+                  pendingPhase: pending?.key === entry.key ? pending.phase : null,
+                  loadProgress: pending?.key === entry.key ? loadProgress : null,
+                  testResult: tests[entry.key] ?? null,
+                })
+              return [
+                h('div', { key: 'pick', className: 'q4c-card' },
+                  h('div', { className: 'q4c-inline' },
+                    h('span', { className: 'q4c-label' }, t('modelPick')),
+                    h('select', {
+                      className: 'q4c-select',
+                      value: sel.key,
+                      onChange: (event) => setSelKey(event.target.value),
+                    }, settings.models.map((m) =>
+                      h('option', { key: m.key, value: m.key },
+                        `${m.label}${status?.online === true && status?.model === m.name ? ` · ${t('residentTag')}` : ''}`))),
+                  ),
+                  h('div', { className: 'q4c-hint', style: { marginTop: 6 } }, t('modelPickHint')),
+                ),
+                card(sel),
+              ]
+            })()
           : h('div', { className: 'q4c-card' }, h('span', { className: 'q4c-spinner' }), t('refresh')),
 
         /* 底部操作 */
