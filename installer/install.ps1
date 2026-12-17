@@ -362,7 +362,13 @@ function Invoke-Download([string[]]$Urls, [string]$Dest, [int64]$ExpectedSize, [
             if ($ExpectedSize -gt 0 -and $existing -eq $ExpectedSize) { return }
             Sub ("下载 {0}（第 {1} 轮，续传起点 {2:N2} GB）← {3}" -f $Title, $attempt, ($existing / 1GB), $url)
             $cargs = @('-L', '-C', '-', '-f', '--retry', '5', '--retry-delay', '3', '-sS', '-o', "`"$Dest`"", "`"$url`"")
-            $p = Start-Process -FilePath $curl.Source -ArgumentList $cargs -NoNewWindow -PassThru
+            # 别用 Start-Process -PassThru：PS 5.1 的 ExitCode 是空值 → 下载完会被误判失败、多打一行假警报。用 ProcessStartInfo 自己起。
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $curl.Source
+            $psi.Arguments = ($cargs -join ' ')
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $false
+            $p = [System.Diagnostics.Process]::Start($psi)
             $lastSize = $existing
             $lastT = Get-Date
             while (-not $p.HasExited) {
