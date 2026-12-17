@@ -234,7 +234,13 @@ function Invoke-WslStage([string]$Stage, [string]$Label, [string]$Arg = '', [int
     $wargs = @('-d', $Dist, '-u', 'root', '--', 'bash', '/opt/qwen4-setup/install-wsl.sh', $Stage)
     if ($Arg -ne '') { $wargs += $Arg }
     $t0 = Get-Date
-    $p = Start-Process -FilePath 'wsl.exe' -ArgumentList $wargs -NoNewWindow -PassThru
+    # 别用 Start-Process -PassThru：PowerShell 5.1 里它的 ExitCode 是空值（成功也被判失败）。用 ProcessStartInfo 自己起。
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'wsl.exe'
+    $psi.Arguments = (($wargs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { "$_" } }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $false
+    $p = [System.Diagnostics.Process]::Start($psi)
     while (-not $p.HasExited) {
         Start-Sleep -Seconds 10
         $sec = [int]((Get-Date) - $t0).TotalSeconds
@@ -249,7 +255,8 @@ function Invoke-WslStage([string]$Stage, [string]$Label, [string]$Arg = '', [int
     }
     $p.WaitForExit()
     try { Write-Progress -Activity "Qwen4 安装：$Label" -Completed } catch { }
-    if ($p.ExitCode -ne 0) { throw "$Label 失败（exit $($p.ExitCode)）" }
+    $code = $p.ExitCode
+    if ($code -ne 0) { throw "$Label 失败（exit $code）" }
 }
 function Invoke-WslStageQuick([string]$Stage, [string]$Label) {
     & wsl.exe -d $Dist -u root -- bash /opt/qwen4-setup/install-wsl.sh $Stage 2>&1 | ForEach-Object { Sub "$_" }

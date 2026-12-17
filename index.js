@@ -863,6 +863,40 @@ async function buildSettingsPayload() {
   return { models, baseline: BASELINE, kvDtypes: KV_DTYPES, efforts: EFFORTS, lastStarted: state.lastStarted ?? null }
 }
 
+/** Append missing wiring blocks from profile-insert.yml into the profile cordis.patch.yml; returns added ids. */
+function ensureProviderWiring() {
+  const insertSrc = join(PLUGIN_DIR, 'installer', 'dsh', 'profile-insert.yml')
+  if (!existsSync(insertSrc)) return []
+  const patchPath = profilePatchPath()
+  let text = existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : ''
+  if (text.trim() === '[]') text = ''
+  const needAgent = !text.includes('agent-default-model')
+  const needProv = !text.includes('llm-pi-ai-radiance')
+  if (!needAgent && !needProv) return []
+  const insertText = readFileSync(insertSrc, 'utf8').replace(/^#.*$/gm, '')
+  const blocks = []
+  let cur = null
+  for (const line of insertText.split('\n')) {
+    if (/^-/.test(line)) { cur = [line]; blocks.push(cur) }
+    else if (cur) cur.push(line)
+  }
+  const added = []
+  for (const block of blocks) {
+    const txt = block.join('\n').trimEnd()
+    if (txt.includes('agent-default-model') && needAgent) {
+      text = text.trimEnd() + '\n' + txt + '\n'
+      added.push('agent-default-model')
+    } else if (txt.includes('llm-pi-ai-radiance') && needProv) {
+      text = text.trimEnd() + '\n' + txt + '\n'
+      added.push('llm-pi-ai-radiance')
+    }
+  }
+  if (added.length) {
+    mkdirSync(dirname(patchPath), { recursive: true })
+    writeFileSync(patchPath, text, 'utf8')
+  }
+  return added
+}
 export const name = 'qwen4-console'
 export const inject = ['webServer']
 
@@ -872,6 +906,13 @@ export function apply(ctx) {
     else console.warn(`${TAG} ${message}`, error)
   }
 
+  /** provider wiring follows the plugin: top up missing entries at startup. */
+  try {
+    const inserted = ensureProviderWiring()
+    if (inserted.length) log(`provider 接线已补写：${inserted.join('、')}（重启 DSH 后生效）`)
+  } catch (error) {
+    log('provider 接线写失败', error)
+  }
   const server = ctx.get?.('webServer') ?? ctx.webServer
   if (!server || typeof server.register !== 'function') {
     log('没有 webServer 服务，调试台接口不可用')

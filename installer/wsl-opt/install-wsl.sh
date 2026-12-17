@@ -9,7 +9,7 @@
 #     model <f> 把下载目录里的模型复制进 /opt/models（带进度）
 #     pool      按显存自适应专家钉扎池
 #
-# 参数来自 /opt/qwen4-setup/config.env：DL_WSL（下载目录的 WSL 路径）、PKG_WSL（本整合包的 WSL 路径）、VMIB
+# 参数来自 /opt/qwen4-setup/config.env：DL_WSL（下载目录的 WSL 路径）、PKG_WSL（安装 payload 的 WSL 路径）、VMIB
 set -uo pipefail
 [ -f /opt/qwen4-setup/config.env ] && . /opt/qwen4-setup/config.env
 DL=${DL_WSL:-}
@@ -54,7 +54,7 @@ apt_update_with_fallback() {
 stage_files() {
   [ -n "$PKG" ] || die "config.env 里没有 PKG_WSL"
   local S="$PKG/wsl-opt"
-  [ -d "$S" ] || die "找不到整合包目录：$S"
+  [ -d "$S" ] || die "找不到 payload 目录：$S"
   mkdir -p /opt/logs /opt/debs /opt/radiance-patches /opt/models /opt/radiance-ckpt-iq4r
   local f
   for f in run-radiance.sh start-radiance-bg.sh stop-radiance-graceful.sh stop-radiance.sh tune-pool.sh; do
@@ -95,6 +95,13 @@ stage_prereqs() {
     fi
     echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.4 noble main" \
       > /etc/apt/sources.list.d/rocm.list
+    # Ubuntu(noble) 自带的 rocminfo 版本号更高（5.7.1），apt 会选它，与 ROCm 7.2.4 的依赖冲突。
+    # 钉住 repo.radeon.com 优先，保证解析到 AMD 的 rocminfo。
+    cat > /etc/apt/preferences.d/rocm-pin <<'EOF'
+Package: *
+Pin: origin repo.radeon.com
+Pin-Priority: 600
+EOF
     apt_update_with_fallback || die "apt update（ROCm 源）失败：repo.radeon.com 不通"
     apt-get -o Acquire::Retries=3 install -y rocm-core rocminfo rocm-hip-runtime rocm-language-runtime rocm-llvm \
       || die "ROCm 安装失败（重跑会接着装）"
