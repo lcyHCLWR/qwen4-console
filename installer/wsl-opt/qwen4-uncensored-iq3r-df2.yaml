@@ -1,0 +1,39 @@
+# Radiance 2.9 / Qwen4-35B-A3B Uncensored IQ3R-V4 + DFlash2（全驻 KV；参数以下方配置为准）
+server:
+  host: 0.0.0.0
+  port: 8000
+memory:
+  gpu-headroom-mib: 1024
+  queue-reserve: 4
+models:
+  qwen4-iq3r-uncensored-df2:
+    model: /opt/models/qwen4-35b-a3b-uncensored-iq3r-v4-df2.rad
+    # preload: false — 引擎启动只开监听、不装权重；
+    # 首个点名它的请求（或调试台「加载此模型」）才触发加载
+    preload: false
+    tp: 1
+    kv-cache-dtype: i4r
+    max-num-seqs: 1
+    max-model-len: 1048576
+    num-speculative-tokens: 3
+    draft-window: adaptive
+    draft-suffix: off
+    draft-suffix-max: 6
+    placement: expert_tiered
+    host-pool-mib: 10240
+    ngram-placement: disk
+    kv-resident: 1048576
+    temp: 1.0
+    top-p: 0.95
+    top-k: 20
+    min-p: 0.0
+    repetition-penalty: 1.0
+    checkpoint-slots: 0
+    vision-tower-placement: ram
+    max-num-batched-tokens: 2048
+
+    # 主机侧前缀缓存：结束的对话把 KV 留在内存，命中就不用重新 prefill（0 = 关）
+    prefix-cache-mib: 2048
+
+    # 跨重启：优雅退出时把缓存写到这个文件，下次启动校验通过就加载并删除它
+    prefix-cache-save: /opt/prefix-cache-iq3r.bin

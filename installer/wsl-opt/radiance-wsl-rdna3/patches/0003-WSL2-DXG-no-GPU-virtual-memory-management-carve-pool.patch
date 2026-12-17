@@ -1,0 +1,38 @@
+From 3dfd0dd6094d8b7e49ac1841bc2db059653afc30 Mon Sep 17 00:00:00 2001
+From: bruns20 <174412825+bruns20@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 10:47:51 -0500
+Subject: [PATCH 3/4] WSL2/DXG: no GPU virtual memory management; carve pools
+ whole
+
+Over DXG an address reservation succeeds but the card will not back it
+(hsa_amd_vmem_handle_create/map fail), so the elastic KV pool's first
+commit failed at startup. Under DXG, report no virtual memory support,
+so every pool is carved whole as on a driver without it.
+RADIANCE_DXG_VMEM=1 tries virtual memory anyway.
+---
+ core/device/aql.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/core/device/aql.cpp b/core/device/aql.cpp
+index 67181dc..516bffe 100644
+--- a/core/device/aql.cpp
++++ b/core/device/aql.cpp
+@@ -3543,6 +3543,18 @@ bool vmem_maps_return(int dev) {
+     static bool ok[kMaxDevices];
+     std::call_once(once[dev], [dev] {
+         ok[dev] = true;
++        /* WSL2 / DXG: an address reservation succeeds but the card will not back it
++         * (hsa_amd_vmem_handle_create/map fail over DXG), so the elastic KV pool's first commit
++         * fails at startup. Carve every pool whole, as on a driver without virtual memory.
++         * RADIANCE_DXG_VMEM=1 tries it anyway. */
++        if (G().dxg) {
++            const char* e = std::getenv("RADIANCE_DXG_VMEM");
++            if (!(e && std::atoi(e) != 0)) {
++                ok[dev] = false;
++                RAD_INFO("device %d: WSL2/DXG has no virtual memory management; pools are carved whole", dev);
++                return;
++            }
++        }
+         int hip = 0;
+         if (hipRuntimeGetVersion(&hip) != hipSuccess || hip < 71600000) return;
+         int major = 0, minor = 0;

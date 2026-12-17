@@ -1,0 +1,64 @@
+From: radiance-wsl-rdna3
+Subject: [PATCH] libr3d: windowed paged attention at head_dim 128 / gqa 8 with an int8 cache
+
+DFlash2's drafter (16 query heads over 2 KV heads, head_dim 128, window 2048, int8 cache)
+needs attn_paged head_dim=128 gqa=8 kv_dtype=i8. r3dh_attn_window.hip implements that
+kernel generically but instantiates only (256,2) and (512,8), so the band resolved to no
+kernel and the engine refused to start.
+
+Add the (128,8) instantiation, its entry point, its scratch and its row.
+---
+--- a/libr3d/r3dh_attn_window.hip
++++ b/libr3d/r3dh_attn_window.hip
+@@ -1374,7 +1374,7 @@
+     int r3dh_rad_attn_window_h##HD##_gqa##G##_i8(const RadArgs* a, RadStream s) {                  \
+         return r3dh_win::launch_attn<HD, G, 2>(a, s);                                              \
+     }
+-R3DH_WIN_DEF(256, 2) R3DH_WIN_DEF(512, 8)
++R3DH_WIN_DEF(256, 2) R3DH_WIN_DEF(512, 8) R3DH_WIN_DEF(128, 8)
+ #undef R3DH_WIN_DEF
+ 
+ /* A tree verify: the same kernel with TREE, which reads the ninth operand (spec_parent) and masks
+@@ -1392,5 +1392,6 @@
+ /* Called at declare with no tensors: the partials are capped, so the size is a constant. */
+ int64_t r3dh_rad_attn_window_h256_scratch(const RadArgs*) { return r3dh_win::scratch_need<256>(); }
+ int64_t r3dh_rad_attn_window_h512_scratch(const RadArgs*) { return r3dh_win::scratch_need<512>(); }
++int64_t r3dh_rad_attn_window_h128_scratch(const RadArgs*) { return r3dh_win::scratch_need<128>(); }
+ 
+ }  /* extern "C" */
+--- a/libr3d/r3d_plugin.h
++++ b/libr3d/r3d_plugin.h
+@@ -534,6 +534,7 @@
+ /* --- r3dh_attn_window.hip: libhalo's windowed paged attention at the two geometries Gemma 4 asks, renamed. */
+ int     r3dh_rad_attn_window_h256_gqa2_bf16(const RadArgs* a, RadStream s);
+ int     r3dh_rad_attn_window_h256_gqa2_i8  (const RadArgs* a, RadStream s);
++int     r3dh_rad_attn_window_h128_gqa8_i8  (const RadArgs* a, RadStream s);
+ int     r3dh_rad_attn_window_h512_gqa8_bf16(const RadArgs* a, RadStream s);
+ int     r3dh_rad_attn_window_h512_gqa8_i8  (const RadArgs* a, RadStream s);
+ /* The tree verify: the same kernel with TREE, reading spec_parent as its ninth operand. */
+@@ -541,6 +542,7 @@
+ int     r3dh_rad_attn_window_tree_h256_gqa2_i8   (const RadArgs* a, RadStream s);
+ int64_t r3dh_rad_attn_window_h256_scratch   (const RadArgs* a);
+ int64_t r3dh_rad_attn_window_h512_scratch   (const RadArgs* a);
++int64_t r3dh_rad_attn_window_h128_scratch   (const RadArgs* a);
+ 
+ /* The gated form (attn_paged_gate_had_quant): the same rows with the gate and the rotated int8
+  * quantiser in the merge epilogue (operands 8..10: gate, codes, scales). */
+--- a/libr3d/r3d_rows.cpp
++++ b/libr3d/r3d_rows.cpp
+@@ -1206,6 +1206,7 @@
+ R3D_WIN_C(cWinH256G2I8, 256, 2, "i8", 0)
+ R3D_WIN_C(cWinH512G8Bf16, 512, 8, "bf16", 0)
+ R3D_WIN_C(cWinH512G8I8, 512, 8, "i8", 0)
++R3D_WIN_C(cWinH128G8I8, 128, 8, "i8", 0)
+ #undef R3D_WIN_C
+ /* attn_paged_qrow_tree: the window rows' geometry, causal only (a tree mask is defined on a causal
+  * row) and one verify block at most (q_len * gqa <= 64). */
+@@ -2708,6 +2709,7 @@
+ R3D_WIN_ROW(256, 2, i8kv, i8, cWinH256G2I8, "int8 (an f16 scale of K and of V per token and head)", r3d_shape_attn_paged_i8)
+ R3D_WIN_ROW(512, 8, bf16kv, bf16, cWinH512G8Bf16, "bf16", r3d_shape_attn_paged)
+ R3D_WIN_ROW(512, 8, i8kv, i8, cWinH512G8I8, "int8 (an f16 scale of K and of V per token and head)", r3d_shape_attn_paged_i8)
++R3D_WIN_ROW(128, 8, i8kv, i8, cWinH128G8I8, "int8 (an f16 scale of K and of V per token and head)", r3d_shape_attn_paged_i8)
+ #undef R3D_WIN_ROW
+ 
+ /* The tree verify: the same two h256 gqa2 launches with TREE, reading spec_parent (operand 8) and

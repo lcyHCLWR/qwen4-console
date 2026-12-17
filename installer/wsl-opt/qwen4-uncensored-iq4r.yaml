@@ -1,0 +1,34 @@
+# Radiance 2.9 / Qwen4-35B-A3B Uncensored IQ4R-V4（全驻 KV；参数以下方配置为准）
+server:
+  host: 0.0.0.0
+  port: 8000
+memory:
+  gpu-headroom-mib: 1024
+  queue-reserve: 4
+models:
+  qwen4-iq4r-uncensored:
+    model: /opt/models/qwen4-35b-a3b-uncensored-iq4r-v4.rad
+    # preload: false — 引擎启动只开监听、不装权重；
+    # 首个点名它的请求（或调试台「加载此模型」）才触发加载
+    preload: false
+    tp: 1
+    kv-cache-dtype: i6r
+    max-num-seqs: 1
+    max-model-len: 512000
+    kv-resident: 512000
+    temp: 1
+    top-p: 0.95
+    top-k: 20
+    min-p: 0
+    repetition-penalty: 1.0
+    num-speculative-tokens: 2
+    placement: expert_tiered
+    host-pool-mib: 8192
+    ngram-placement: disk
+    checkpoint-slots: 32
+    checkpoint-dir: /opt/radiance-ckpt-iq4r
+    vision-tower-placement: ram
+    max-num-batched-tokens: 4096
+    checkpoint-interval: 4096
+    prefix-cache-mib: 2048
+    prefix-cache-save: /opt/prefix-cache-iq4r.bin

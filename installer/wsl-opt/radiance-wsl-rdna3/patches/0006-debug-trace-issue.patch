@@ -1,0 +1,44 @@
+--- a/core/runtime/issue.cpp
++++ b/core/runtime/issue.cpp
+@@ -306,6 +306,11 @@
+ 
+ static const bool g_dbg_issue = std::getenv("RADIANCE_DEBUG_ISSUE") != nullptr;
+ 
++/* RADIANCE_TRACE_ISSUE: one stderr line an issue, then a stream sync, so the process stops at the
++ * dispatch that faulted instead of 60 s later. Debug only: a synced run is orders of magnitude
++ * slower than a served one. */
++static const bool g_trace_issue = std::getenv("RADIANCE_TRACE_ISSUE") != nullptr;
++
+ int Ctx::resolve_weight_table(rad_op h, int operand, rad_weight first, int64_t n,
+                               RadTensor* out) {
+     const uint64_t key = ((uint64_t)h << 32) | (uint32_t)operand;
+@@ -1216,6 +1221,12 @@
+     /* The backend needs to know which launches wait for another card (rad_dev_peer_launch). */
+     const bool peer = p.collective && dom == RAD_DOMAIN_DEVICE;
+     if (peer) rad_dev_peer_launch(1);
++    if (g_trace_issue) {
++        const OpInfo* toi = (size_t)h < plans_.size() ? plans_[h].info : nullptr;
++        std::fprintf(stderr, "T issue %s n=%lld dom=%d\n", toi ? toi->op.c_str() : "?",
++                     (long long)n, (int)op_domain_[h].load(std::memory_order_relaxed));
++        std::fflush(stderr);
++    }
+     int s;
+     if (profiling_ && dom == RAD_DOMAIN_HOST) {
+ 
+@@ -1297,6 +1308,16 @@
+         s = ip.launch(la, cur_stream());
+     }
+     if (peer) rad_dev_peer_launch(0);
++    if (g_trace_issue) {
++        const int tr = rad_stream_sync(cur_stream());
++        if (tr < 0) {
++            const OpInfo* toi = (size_t)h < plans_.size() ? plans_[h].info : nullptr;
++            std::fprintf(stderr, "T FAULT: the dispatch of '%s' n=%lld did not complete (rc=%d)\n",
++                         toi ? toi->op.c_str() : "?", (long long)n, tr);
++            std::fflush(stderr);
++            std::abort();
++        }
++    }
+     /* A read-ahead beside a host gather stops with its kernel (runtime/rowprefetch.h). */
+     if (rowpf_beside_) row_prefetch_done();
+     if (hold) {

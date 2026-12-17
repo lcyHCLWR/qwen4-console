@@ -1,0 +1,3 @@
+- insert:
+    - id: qwen4-console
+      name: 'qwen4-console'

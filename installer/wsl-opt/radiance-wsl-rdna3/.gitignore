@@ -1,0 +1,26 @@
+# 构建产物
+build-clang/
+*.o
+*.so
+*.a
+
+# 模型容器（几十 GB，绝不入库）
+*.rad
+*.sha256
+models/
+
+# 日志
+logs/
+*.log
+
+# 补丁失败的残渣
+*.rej
+*.orig
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 前缀缓存存档 / 部署状态
+*.bin
+.rad-deploy-state/

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Qwen4 Console",
+    "description": "A debug console for two local Qwen4 models on the Radiance backend: start/stop Radiance and load/unload models in one click; adjust context length, concurrency, KV cache quantization (i4r→bf16, low to high), KV-resident length, expert host pool, output cap, and the thinking switch with effort levels; per-model and global restore, write-back to YAML with optional restart, and copy/export; failed loads get an auto-diagnosis with concrete suggestions; stats show last-request measurements with residual display when idle."
+  }
+}

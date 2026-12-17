@@ -1,0 +1,31 @@
+# Radiance 2.9 / IQ3R-V4 / 1M i4r 全驻 KV
+server:
+  host: 0.0.0.0
+  port: 8000
+memory:
+  gpu-headroom-mib: 1024
+  queue-reserve: 4
+models:
+  qwen4-iq3r-df2:
+    model: /opt/models/qwen4-35b-a3b-iq3r-v4-df2.rad
+    tp: 1
+    kv-cache-dtype: i4r
+    max-num-seqs: 1
+    max-model-len: 1048576
+    num-speculative-tokens: 3
+    draft-window: adaptive
+    draft-suffix: off
+    draft-suffix-max: 6
+    placement: expert_tiered
+    host-pool-mib: 12288
+    ngram-placement: disk
+    kv-resident: 1048576
+    checkpoint-slots: 32
+    # 视觉塔放主机内存（省 852 MiB 显存给专家；识图时读权重走 PCIe，低频可接受）
+    vision-tower-placement: ram
+    max-num-batched-tokens: 2048
+
+    # 主机侧前缀缓存：结束的对话把 KV 留在内存，命中就不用重新 prefill（0 = 关）
+    prefix-cache-mib: 8192
+    # 跨重启：优雅退出时把缓存写到这个文件，下次启动校验通过就加载并删除它
+    prefix-cache-save: /opt/prefix-cache.bin

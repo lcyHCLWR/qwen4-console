@@ -1,0 +1,43 @@
+--- a/core/place/planner.cpp
++++ b/core/place/planner.cpp
+@@ -147,7 +147,8 @@
+  * Declare rejects only ops with no kernel in either domain, so a host-only op (e.g.
+  * `embed_lookup_q` with no device kernel loaded) does reach the planner. */
+ static void resolve_sites(const Program& prog, std::vector<uint8_t>* host_ok,
+-                          std::vector<uint8_t>* device_ok, bool host_backend) {
++                          std::vector<uint8_t>* device_ok, bool host_backend,
++                          bool ngram_to_disk = false) {
+     host_ok->assign(prog.weights.size(), 1u);
+     device_ok->assign(prog.weights.size(), 1u);
+     for (const OpInfo& o : prog.ops) {
+@@ -165,7 +166,10 @@
+         if (dev) host = false;
+         for (rad_weight w : o.weights) {
+             if (w == RAD_NULL_HANDLE || w >= host_ok->size()) continue;
+-            if (!host) (*host_ok)[w] = 0u;
++            /* --ngram-placement disk reads the table out of the container with a host gather, so
++             * its host site has to stay open even though a device row exists: the device row is
++             * what reads a VRAM or a pinned copy, and neither exists here. */
++            if (!host && !(ngram_to_disk && is_ngram_table(prog, w))) (*host_ok)[w] = 0u;
+             /* No device kernel leaves host as the only option. Declare rejects a band with neither
+              * kernel, so `!dev` here implies `host`. */
+             if (!dev) (*device_ok)[w] = 0u;
+@@ -187,7 +191,7 @@
+     *out = WeightFootprint{};
+ 
+     std::vector<uint8_t> host_ok, device_ok;
+-    resolve_sites(prog, &host_ok, &device_ok, host_backend);
++    resolve_sites(prog, &host_ok, &device_ok, host_backend, ngram == TablePlacement::Disk);
+ 
+     /* build_units: a model-level weight is its own unit, everything else groups by the declared
+      * (layer, expert). */
+@@ -1299,7 +1303,8 @@
+         return RAD_E_INVAL;
+     }
+ 
+-    resolve_sites(prog, &host_ok_, &device_ok_, in_.host_backend);
++    resolve_sites(prog, &host_ok_, &device_ok_, in_.host_backend,
++                  in_.config && in_.config->ngram_resolved == TablePlacement::Disk);
+     build_units(prog, out);
+     /* Before build_classes and assign: mapped units get no class and no budget. */
+     pin_mapped(prog, out);

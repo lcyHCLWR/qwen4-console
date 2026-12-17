@@ -1,0 +1,41 @@
+# Radiance 2.9 / Swift-Qwen4-35B-A3B IQ8R-V4 + DFlash2 / 512K 窗口 + chunk 4096
+#
+# 单卡 RX 7900 XT 20 GB 实测（preload on、tail 12、spec 7、headroom 1024、i4r）：
+#   0 ctx   pp512 773.5 t/s，tg256 65.1 t/s
+#   30k     prefill ~1,863 t/s，decode ~57.9 t/s（seed 7/11/13 均值）
+#   500K    TTFT 277.5 s（prefill ~1,800 t/s），decode 35.2 t/s（64 token）
+# 同样负载下 CPU-tail 关掉：0 ctx tg256 44.7、30k decode 32.6、500K decode 18.6
+#
+# 为什么是 512K + 4096：
+#   - QSA score plane 上限 = chunk × (ctx/4) × 4 B ≤ 2 GiB；4096 × 512K 正好 = 2 GiB，1M 会超。
+#   - chunk 还被 checkpoint-interval 卡住，所以 interval 也必须设 4096，否则实际仍是 2048。
+#   - 256K/8192 的 prefill 还能再快约 10%，但窗口只有一半、arena 多占 0.6 GiB；1M 只能回到 2048。
+# 大显存（≥24 GB）玩家可以再试：host-pool-mib 往下调（模型最低需求见启动报告的
+#   "weights by tier: host pool N GiB"），省下的宿主内存给别的；20 GB 卡保持 30720。
+server:
+  host: 0.0.0.0
+  port: 8000
+memory:
+  gpu-headroom-mib: 1024
+  queue-reserve: 4
+models:
+  swift-iq8r-df2:
+    model: /opt/models/swift-qwen4-35b-a3b-iq8r-v4-df2.rad
+    tp: 1
+    kv-cache-dtype: i4r
+    max-num-seqs: 1
+    max-model-len: 524288
+    num-speculative-tokens: 7
+    draft-window: adaptive
+    draft-suffix: off
+    draft-suffix-max: 6
+    placement: expert_tiered
+    host-pool-mib: 30720
+    ngram-placement: disk
+    kv-resident: 524288
+    checkpoint-slots: 32
+    vision-tower-placement: ram
+    max-num-batched-tokens: 4096
+    checkpoint-interval: 4096
+    # 调试时关掉；需要前缀复用时设 2048–4096（占宿主内存，不是硬盘）
+    prefix-cache-mib: 0

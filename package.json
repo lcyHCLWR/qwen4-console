@@ -1,0 +1,42 @@
+{
+  "name": "qwen4-console",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Qwen4 调试台：本地 Radiance 后端两个 Qwen4 模型的中文调试面板。",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "installer"
+  ],
+  "meta": {
+    "title": "Qwen4 调试台",
+    "description": "Radiance 后端两个本地 Qwen4 模型的中文调试面板：Radiance 启动/停止与模型加载/卸载一键完成；可调上下文长度、并发数量、KV 缓存量化（i4r→bf16 从低到高）、KV 全驻、专家钉扎池、输出上限、思考开关与思考强度；单模型与全局还原、写回 yaml 并重启应用、复制/导出配置；加载失败自动诊断并给降参数建议；统计为最近请求实测值、空闲残留显示。"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

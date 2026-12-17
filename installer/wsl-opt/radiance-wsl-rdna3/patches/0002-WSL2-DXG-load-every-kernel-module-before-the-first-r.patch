@@ -1,0 +1,82 @@
+From 528c12469c2e1c8df6a5cc8c93ce11584470a787 Mon Sep 17 00:00:00 2001
+From: godzillakong <godzillakong@noreply.codeberg.org>
+Date: Thu, 12 Nov 2026 10:47:51 -0500
+Subject: [PATCH 2/4] WSL2/DXG: load every kernel module before the first
+ request (codeberg #341, patch 2)
+
+Modules load lazily, the first time one of their kernels is dispatched.
+Under DXG a module load while another kernel runs hangs the queue: a
+fresh server's first request hung when its prompt was 64k+1 or 64k+2
+tokens, because that tail step's decode kernels were loaded while the
+prefill chunk was still running. Loading every module at the start of
+the step loop, with the card idle, removes the hang (about 6,000
+kernels in ~200 ms on 1.17.0); output is unchanged.
+
+Posted by godzillakong in codeberg StillDeadcode/radiance#341.
+---
+ core/device/aql.cpp  | 19 +++++++++++++++++++
+ core/device/device.h |  2 ++
+ core/engine.cpp      |  7 +++++++
+ 3 files changed, 28 insertions(+)
+
+diff --git a/core/device/aql.cpp b/core/device/aql.cpp
+index d71f398..67181dc 100644
+--- a/core/device/aql.cpp
++++ b/core/device/aql.cpp
+@@ -4062,6 +4062,25 @@ bool ride_reusable(void* token) {
+ 
+ size_t aql_code_registered(void) { return a_code_mark(); }
+ 
++/* Loads every registered kernel module on every card now, before the first request. A module loads the first time one of its kernels is dispatched, and a load (an executable created
++ * and frozen on the card, its code uploaded) while a kernel is running hangs the queue under WSL2/DXG: the first request after a start hung when its last prefill chunk was 1-2 tokens,
++ * because that step's decode-shaped kernels live in modules the prefill never touched and were first loaded mid-flight. Called from the step loop with the card idle.
++ * Returns the number of kernels resolved. */
++int aql_preload_modules(void) {
++    std::vector<Func*> fns;
++    {
++        Registry& r = reg();
++        std::lock_guard<std::mutex> lk(r.mu);
++        fns.reserve(r.by_stub.size());
++        for (auto& kv : r.by_stub) if (kv.second && kv.second->mod) fns.push_back(kv.second);
++    }
++    int n = 0;
++    for (size_t ord = 0; ord < G().dev.size(); ++ord)
++        for (Func* f : fns)
++            if (resolve(f, (int)ord)) ++n;
++    return n;
++}
++
+ const DeviceBackend* aql_backend_if_present(void) {
+     static const DeviceBackend* b = []() -> const DeviceBackend* {
+         const DeviceBackend* hip = hip_backend_if_present();
+diff --git a/core/device/device.h b/core/device/device.h
+index 7659666..e52969d 100644
+--- a/core/device/device.h
++++ b/core/device/device.h
+@@ -511,6 +511,8 @@ const DeviceBackend* aql_backend_if_present(void);
+  * host memory, the placement a card whose PCI BAR is smaller than its VRAM gets, so that path runs
+  * on any card. Takes effect only before the backend starts; RAD_E_STATE after. */
+ int     aql_force_host_kargs(void);
++/* Loads every registered kernel module on every card (aql.cpp); call with the card idle, before serving. Returns the kernels resolved. */
++int     aql_preload_modules(void);
+ /* Bytes copied to or from pageable host memory so far; each such copy is a host wait. */
+ int64_t aql_pageable_bytes(void);
+ /* Fat binaries registered so far, counted whichever backend runs: the registration hooks are this
+diff --git a/core/engine.cpp b/core/engine.cpp
+index e08a85f..4ee82bd 100644
+--- a/core/engine.cpp
++++ b/core/engine.cpp
+@@ -773,6 +773,13 @@ int Engine::step_loop() {
+      * device; the backend's current device is thread-local and starts at device 0. */
+     if (rad_dev_set(ranks_[0]->device) < 0)
+         RAD_ERR("step loop: could not bind rank 0's device");
++    /* Every kernel module loads now, with the card idle: a module first loaded under a running kernel hangs the queue on WSL2/DXG. */
++    {
++        const auto t0 = std::chrono::steady_clock::now();
++        const int n = aql_preload_modules();
++        RAD_INFO("device: %d kernel(s) loaded ahead of the first request in %.0f ms", n,
++                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
++    }
+     StepOut so;
+     int idle = 0;
+     std::vector<uint64_t> cancel;

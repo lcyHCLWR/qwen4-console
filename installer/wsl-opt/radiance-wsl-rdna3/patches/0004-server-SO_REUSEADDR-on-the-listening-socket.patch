@@ -1,0 +1,41 @@
+From b5e8d4af471a2f99181ae61fa252eeb02c298589 Mon Sep 17 00:00:00 2001
+From: bruns20 <174412825+bruns20@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 10:47:51 -0500
+Subject: [PATCH 4/4] server: SO_REUSEADDR on the listening socket
+
+A server killed on a port leaves its connections in TIME_WAIT for up to
+a minute, and without SO_REUSEADDR the next server's bind fails
+("cannot bind") until they expire: seen when one engine replaces
+another on the same port. On Linux it never lets two live listeners
+share a port, so binding a port in use still fails. Not WSL-specific.
+---
+ core/server/http.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/core/server/http.cpp b/core/server/http.cpp
+index bb61a27..c48492c 100644
+--- a/core/server/http.cpp
++++ b/core/server/http.cpp
+@@ -1,3 +1,4 @@
++#include <sys/socket.h>
+ #include "http.h"
+ #include "rad_internal.h"
+ #include "text/tokenizer.h"
+@@ -998,6 +999,17 @@ int HttpTransport::serve(const Router& router, const TransportOptions& o) {
+         return httplib::Server::HandlerResponse::Handled;
+     });
+ 
++    /* SO_REUSEADDR as well as httplib's defaults: a server killed on this port leaves its
++     * connections in TIME_WAIT for up to a minute, and without it the next bind fails
++     * ("cannot bind") until they expire. On Linux it never lets two live listeners share a
++     * port, so a second server on a port in use still fails as it should. */
++    svr.set_socket_options([](socket_t sock) {
++        httplib::default_socket_options(sock);
++        int yes = 1;
++        (void)setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes),
++                         sizeof(yes));
++    });
++
+     /* Bind once: binding a named port and then any port would leave the first socket bound and
+      * unused. */
+     const int port = o.port == 0 ? svr.bind_to_any_port(o.host.c_str())

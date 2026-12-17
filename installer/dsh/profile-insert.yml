@@ -1,0 +1,28 @@
+# DSH 接入 Radiance 两个模型 + 指定默认模型。
+# 安装器把缺失的条目追加到 profile 的 cordis.patch.yml（已存在的 id 不重复加）。
+# 数值 = 当前最新配置（与调试台的还原基线一致）：IQ4R 512K、IQ3R 1M；默认模型 IQ4R。
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: radiance
+    model: qwen4-iq4r-uncensored
+- insert:
+    - id: llm-pi-ai-radiance
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: radiance
+        displayName: Radiance (WSL Qwen4)
+        apiKeyEnv: RADIANCE_API_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:8000/v1
+        models:
+          - id: qwen4-iq4r-uncensored
+            name: Qwen4 IQ4R Uncensored
+            contextWindow: 512000
+            maxTokens: 32768
+            input: [ text, image ]
+          - id: qwen4-iq3r-uncensored-df2
+            name: Qwen4 IQ3R Uncensored
+            contextWindow: 1048576
+            maxTokens: 32768
+            input: [ text, image ]

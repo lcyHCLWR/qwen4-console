@@ -1,0 +1,19 @@
+This repository is a community deployment kit for Radiance
+  https://codeberg.org/StillDeadcode/radiance
+which is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Attribution
+-----------
+* Upstream Radiance: Copyright the Radiance authors (see the upstream NOTICE).
+* patches/0001-0004: from the unofficial WSL2 port bruns20/radiance-wsl
+  (https://github.com/bruns20/radiance-wsl), which carries the community patch
+  series codeberg #341. 0001/0002 are godzillakong's; 0003/0004 are bruns20's.
+* patches/0005, patches/0006, patches/0007, configs/, scripts/, docs/ and README.md:
+  written for this repository.
+
+Not bundled
+-----------
+Model containers (.rad, tens of GB) are not part of this repository. They are
+distributed by their own publishers under their own terms; see the Hugging Face
+repositories linked in docs/DEPLOY.md. Radiance itself is not bundled either:
+scripts/prepare.sh downloads the upstream source at a pinned tag.

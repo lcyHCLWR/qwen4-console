@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH 10/10] issue ring: the last 8192 dispatches, dumped on the stuck-exit path
+
+A hang that only appears when nothing is forced to complete leaves no trace:
+RADIANCE_TRACE_ISSUE syncs after every dispatch and hides the race. This keeps
+a small lock-free ring of {op, n, dom} per dispatch with no synchronisation and
+dumps it from the stuck-exit path (device/aql.cpp) just before the fatal, so the
+log names the ops that were in flight. Debug aid only: one relaxed fetch_add and
+a 3-word store per dispatch.
+
+The ring is 8192 entries because the AQL queue holds ~1671 packets in flight at
+a hang (measured: "written 17024, read 15353"): a 64-entry ring showed only the
+tail (the wrong op).
+
+---
+ core/device/aql.cpp  | 3 +++
+ core/runtime/issue.cpp | 37 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 40 insertions(+)
+--- a/core/runtime/issue.cpp
++++ b/core/runtime/issue.cpp
+@@ -718,6 +718,31 @@
+     return RAD_OK;
+ }
+ 
++
++/* A last-N record of dispatches with NO synchronisation behind it: a hang that only appears when
++ * nothing is forced to complete leaves no other trace (RADIANCE_TRACE_ISSUE syncs every dispatch,
++ * which hides exactly this class). The stuck-exit path in device/aql.cpp dumps it as the process
++ * ends, so the log names the ops that were in flight. Debug aid: 64 entries, relaxed counter. */
++namespace {
++struct IssueRingEnt { const char* op; int64_t n; int dom; };
++constexpr int kIssueRing = 8192;
++IssueRingEnt g_issue_ring[kIssueRing];
++std::atomic<uint64_t> g_issue_seq{0};
++}  /* namespace */
++
++extern "C" void rad_issue_ring_dump() {
++    const uint64_t seq = g_issue_seq.load(std::memory_order_relaxed);
++    const uint64_t first = seq > (uint64_t)kIssueRing ? seq - (uint64_t)kIssueRing : 0;
++    std::fprintf(stderr, "issue ring: the last %llu dispatch(es), oldest first\n",
++                 (unsigned long long)(seq - first));
++    for (uint64_t i = first; i < seq; ++i) {
++        const IssueRingEnt& e = g_issue_ring[i % (uint64_t)kIssueRing];
++        std::fprintf(stderr, "  #%llu %s n=%lld dom=%d\n", (unsigned long long)i,
++                     e.op ? e.op : "?", (long long)e.n, e.dom);
++    }
++    std::fflush(stderr);
++}
++
+ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
+     const auto t_iss0 = g_dbg_issue ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
+@@ -729,6 +754,14 @@
+         fatal_issue(h, n, "the plugin issued a handle declare never returned. An op that did not "
+                           "resolve is RAD_NULL_HANDLE and becomes an error exactly here");
+ 
++    {
++        const OpInfo* ri = (size_t)h < plans_.size() ? plans_[h].info : nullptr;
++        const uint64_t rs = g_issue_seq.fetch_add(1, std::memory_order_relaxed);
++        IssueRingEnt& re = g_issue_ring[rs % (uint64_t)kIssueRing];
++        re.op = ri ? ri->op.c_str() : nullptr;
++        re.n = n;
++        re.dom = (int)op_domain_[h].load(std::memory_order_relaxed);
++    }
+     OpPlan& p = plans_[h];
+ 
+     /* RAD_N_BATCH: the ranged parameter is the step's token count. */
+--- a/core/device/aql.cpp
++++ b/core/device/aql.cpp
+@@ -1106,6 +1106,8 @@
+  * wait. Without the exit a hung device left the process up for good: /health answered 503, a
+  * SIGTERM could not drain a thread blocked in the driver, and a restart policy had nothing to
+  * act on. */
++extern "C" void rad_issue_ring_dump();
++
+ void stuck_watch() {
+     for (;;) {
+         std::this_thread::sleep_for(std::chrono::seconds(1));
+@@ -1117,6 +1119,7 @@
+          * watching a stuck load sees the queue state. */
+         if (limit > 0 && ms >= limit && rad::dev_engine_ready.load(std::memory_order_acquire)) {
+             dump_queues("the device");
++            rad_issue_ring_dump();
+             fatal("the device has advanced nothing for %lld s (the queue dumps above name the "
+                   "packets it is stuck on); exiting so a restart can bring the server back",
+                   (long long)(ms / 1000));

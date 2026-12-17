@@ -1,0 +1,32 @@
+From: radiance-wsl-rdna3
+Subject: [PATCH] cputail: serve 512-wide experts at tp 1 (merge fallback tile width)
+
+The CPU tail engages a layer only if `Ctx::ct_post`'s guard passes, and that guard
+compares `wmax` -- the routed expert's intermediate width per rank -- against
+`kCtFbFf`, the width of the merge's on-card fallback tile. 384 covers the shapes the
+tail was written on: an expert is 512 columns, which is 256 a rank on two cards and
+128 on four. A 35B-A3B MoE at tp 1 has 512 a rank, so the guard returned 0 for every
+layer, the tail reported `armed` and then served nothing -- with no log line saying so.
+
+Raise the tile to 512. Its only other use is the `fb` staging allocation
+(kCtMaxSlots * 2 * kCtFbFf * 4: 1 MiB at 512, 786 KiB at 384) and the guard itself.
+
+Measured on a Radeon RX 7900 XT (gfx1100, 20 GB) + Ryzen 9 7950X, WSL2/DXG,
+Swift-Qwen4-35B-A3B IQ8R-V4 + DFlash2 (54.20 GiB), `placement: expert_tiered`,
+resident KV, `host-pool-mib: 30720`: 2.38-3.72 experts a layer on the CPU at
+49.7 GB/s, merge timeouts 0; CHECK mode 10 446 rows against the card, rel L2 3.18e-4,
+max abs 1.56e-2. Decode 29.6 -> 41.3 tok/s at 38k context, tg256 45.9 -> 54.4,
+pp512 476 -> 600. Prefill and TTFT at 38k are unchanged, as the tail only takes
+passes of 16 tokens or fewer.
+---
+--- a/core/runtime/cputail.h
++++ b/core/runtime/cputail.h
+@@ -59,7 +59,7 @@
+ /* The largest layer the merge's on-card fallback serves (its LDS tile); ct_post engages only
+  * layers within it, so a timeout always has the fallback. */
+ constexpr int kCtFbEmbd = 2560;
+-constexpr int kCtFbFf   = 384;
++constexpr int kCtFbFf   = 512;
+ 
+ struct CtJob {
+     uint64_t gu, gus, dn, dns;      /* host addresses: codes [N, K] int8, scales [N, K/128] bf16 */
