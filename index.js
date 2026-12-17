@@ -351,6 +351,82 @@ function syncProviderModel(model, fields = {}) {
   }
 }
 
+/** 思考设置对应的模板 kwargs 行。模板只认 low/high/xhigh：
+ *  minimal 映射为 low；关思考用 enable_thinking: false；
+ *  默认（思考开、无档位）返回 null —— 什么都不发，走模板自身的默认档。 */
+function thinkingKwargsLines(settings) {
+  if (settings?.thinking === false) return ['enable_thinking: false']
+  const effort = settings?.effort
+  if (typeof effort === 'string' && effort !== '') {
+    return [`reasoning_effort: ${effort === 'minimal' ? 'low' : effort}`]
+  }
+  return null
+}
+
+/** 把模型的思考开关与强度同步进 provider 配置（cordis.patch.yml），
+ *  让调试台的选项在真实聊天里生效，而不只驱动测试请求。
+ *  写入 reasoningEfforts（声明可用档位）+ compat（thinkingFormat: chat-template
+ *  与静态 chatTemplateKwargs）。内容无变化时不写文件。 */
+function syncProviderThinking(model, settings) {
+  const file = profilePatchPath()
+  try {
+    const text = readFileSync(file, 'utf8')
+    const lines = text.split('\n')
+    const esc = model.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const entryRe = new RegExp(`^(\\s*)- id:\\s*${esc}\\s*$`)
+    const start = lines.findIndex((line) => entryRe.test(line))
+    if (start < 0) return false
+    const dashIndent = entryRe.exec(lines[start])[1].length
+    const fieldIndent = dashIndent + 2
+    // 模型条目的范围：到下一个同 indentation 或更浅的行（下一个模型 / 下一个顶层条目）。
+    let end = lines.length
+    for (let i = start + 1; i < lines.length; i++) {
+      const line = lines[i]
+      if (line.trim() === '' || line.trimStart().startsWith('#')) continue
+      if (line.length - line.trimStart().length <= dashIndent) { end = i; break }
+    }
+    const pad = ' '.repeat(fieldIndent)
+    const entry = []
+    for (let i = start; i < end; i++) entry.push(lines[i])
+    // 移除旧的 reasoningEfforts / compat 块（连同缩进更深的子行）。
+    for (let i = 0; i < entry.length; i++) {
+      if (entry[i] === `${pad}reasoningEfforts:` || entry[i] === `${pad}compat:`) {
+        let j = i + 1
+        while (j < entry.length) {
+          const next = entry[j]
+          if (next.trim() === '' || next.length - next.trimStart().length > fieldIndent) j++
+          else break
+        }
+        entry.splice(i, j - i)
+        i = -1
+      }
+    }
+    const kwargs = thinkingKwargsLines(settings)
+    const block = [
+      `${pad}reasoningEfforts:`,
+      `${pad}  low: low`,
+      `${pad}  high: high`,
+      `${pad}  xhigh: xhigh`,
+    ]
+    if (kwargs) {
+      block.push(`${pad}compat:`)
+      block.push(`${pad}  thinkingFormat: chat-template`)
+      block.push(`${pad}  chatTemplateKwargs:`)
+      for (const kv of kwargs) block.push(`${pad}    ${kv}`)
+    }
+    // 插到条目最后一个非空行之后。
+    let insertAt = entry.length
+    while (insertAt > 0 && entry[insertAt - 1].trim() === '') insertAt--
+    entry.splice(insertAt, 0, ...block)
+    const next = [...lines.slice(0, start), ...entry, ...lines.slice(end)].join('\n')
+    if (next === text) return false
+    writeFileSync(file, next, 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}
+
 function modelEntryName(text) {
   const match = text?.match(/^models:\s*\r?\n\s{2}([A-Za-z0-9_.\-]+):/m)
   return match ? match[1] : null
@@ -855,6 +931,7 @@ export function apply(ctx) {
           state.models = state.models ?? {}
           state.models[model.key] = { ...(state.models[model.key] ?? {}), ...validateSettings(body.settings) }
           writeState(state)
+          syncProviderThinking(model, state.models[model.key])
           sendJson(res, 200, { ok: true, saved: state.models[model.key] })
           return
         }
@@ -894,6 +971,7 @@ export function apply(ctx) {
           state.models = state.models ?? {}
           state.models[model.key] = { ...(state.models[model.key] ?? {}), ...settings }
           writeState(state)
+          syncProviderThinking(model, state.models[model.key])
 
           let restarted = false
           let note = next === text ? 'yaml 无变化' : '已写入配置'
@@ -927,6 +1005,7 @@ export function apply(ctx) {
           for (const key of keys) {
             state.models[key] = { ...BASELINE[key] }
             syncProviderModel(modelByKey(key), { contextWindow: BASELINE[key].context, maxTokens: BASELINE[key].maxTokens })
+            syncProviderThinking(modelByKey(key), BASELINE[key])
           }
           writeState(state)
           sendJson(res, 200, { ok: true, restored: keys })
