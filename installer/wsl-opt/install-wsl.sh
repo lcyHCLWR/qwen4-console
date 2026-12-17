@@ -81,7 +81,7 @@ stage_prereqs() {
     || die "编译依赖安装失败"
   ok "编译依赖就绪"
 
-  if [ ! -x /opt/rocm/bin/rocminfo ]; then
+  if [ ! -x /opt/rocm/bin/rocminfo ] || [ ! -f /opt/rocm/include/hip/hip_runtime.h ]; then
     say "ROCm 7.2.4（官方源，约 2–3 GB，请稍候）"
     mkdir -p /etc/apt/keyrings
     if [ ! -s /etc/apt/keyrings/rocm.gpg ]; then
@@ -103,9 +103,9 @@ Pin: origin repo.radeon.com
 Pin-Priority: 600
 EOF
     apt_update_with_fallback || die "apt update（ROCm 源）失败：repo.radeon.com 不通"
-    apt-get -o Acquire::Retries=3 install -y rocm-core rocminfo rocm-hip-runtime rocm-language-runtime rocm-llvm \
+    apt-get -o Acquire::Retries=3 install -y rocm-core rocminfo rocm-hip-runtime rocm-language-runtime rocm-llvm hip-dev \
       || die "ROCm 安装失败（重跑会接着装）"
-    ok "ROCm 7.2.4 安装完成"
+    ok "ROCm 7.2.4 安装完成（含 hip-dev 头文件）"
   else
     ok "ROCm 已安装，跳过"
   fi
