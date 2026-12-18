@@ -54,6 +54,11 @@ window.__ModuleLoader__.load({
         mem: '内存',
         memWsl: '内存(WSL)',
         statsNote: '速度为最近一次完成请求的实测值；内存为整机占用（任务管理器口径），WSL 为虚拟机内占用',
+        speedPrefill: '预填',
+        speedBusy: '生成中',
+        speedLast: '上次',
+        speedLiveHint: 'Radiance 实时速度（约 1 秒窗口）',
+        speedLastHint: '上一个请求的解码速度',
         phaseEngine: '拉起引擎',
         phaseModel: '加载模型（权重 + KV）',
         phaseSave: '保存缓存并退出',
@@ -253,6 +258,11 @@ window.__ModuleLoader__.load({
         mem: 'Memory',
         memWsl: 'Memory (WSL)',
         statsNote: 'Speeds measured from the last completed request; Memory = whole machine (Task-Manager-like), WSL = inside the Linux VM',
+        speedPrefill: 'Prefill',
+        speedBusy: 'Generating',
+        speedLast: 'Last',
+        speedLiveHint: 'Radiance live speed (about a 1-second window)',
+        speedLastHint: 'Decode speed of the previous request',
         phaseEngine: 'Starting engine',
         phaseModel: 'Loading model (weights + KV)',
         phaseSave: 'Saving cache and exiting',
@@ -538,6 +548,57 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M8 8 L12.4 4.1' }),
         h('circle', { cx: 8, cy: 8, r: 1.15, fill: 'currentColor', stroke: 'none' }),
       )
+    }
+
+    /* 侧边栏「Qwen4 调试台」右侧的实时速度徽标。
+     * 数据来自宿主 /live（引擎 /stats 的 decode_tps ≈ 1 秒衰减窗口），不碰 WSL/UNC。
+     * wide=false（侧边栏收成图标）时不占位也不轮询，避免盖住图标。 */
+    function SidebarTrailing({ wide, t }) {
+      const [live, setLive] = React.useState(null)
+      const [lastTps, setLastTps] = React.useState(null)
+
+      React.useEffect(() => {
+        if (wide !== true) return undefined
+        let cancelled = false
+        let timer = null
+        const poll = async () => {
+          if (document.hidden) return
+          try {
+            const data = await getJson('/live')
+            if (!cancelled) setLive(data)
+          } catch { /* 引擎没开时保留上一次值，下一轮再试 */ }
+        }
+        void poll()
+        timer = setInterval(poll, POLL_MS_ACTIVE)
+        return () => { cancelled = true; if (timer) clearInterval(timer) }
+      }, [wide])
+
+      React.useEffect(() => {
+        if (live?.online === true && (live.inFlight ?? 0) > 0 && typeof live.decodeTps === 'number' && live.decodeTps > 0) {
+          setLastTps(live.decodeTps)
+        }
+      }, [live])
+
+      if (wide !== true || !live || live.online !== true) return null
+      const inFlight = (live.inFlight ?? 0) > 0
+      if (inFlight) {
+        if (typeof live.decodeTps === 'number' && live.decodeTps > 0) {
+          return h('span', {
+            title: t('speedLiveHint'),
+            style: { whiteSpace: 'nowrap', color: 'var(--dsw-alias-state-success-primary, #3fb950)' },
+          }, `${Math.round(live.decodeTps)} tok/s`)
+        }
+        if (typeof live.prefillTps === 'number' && live.prefillTps > 0) {
+          return h('span', { title: t('speedLiveHint'), style: { whiteSpace: 'nowrap' } },
+            `${t('speedPrefill')} ${Math.round(live.prefillTps)} tok/s`)
+        }
+        return h('span', { title: t('speedLiveHint'), style: { whiteSpace: 'nowrap' } }, t('speedBusy'))
+      }
+      if (typeof lastTps === 'number' && lastTps > 0) {
+        return h('span', { title: t('speedLastHint'), style: { whiteSpace: 'nowrap', opacity: 0.72 } },
+          `${t('speedLast')} ${Math.round(lastTps)} tok/s`)
+      }
+      return null
     }
 
     function Switch({ checked, onChange, label }) {
@@ -1751,6 +1812,13 @@ window.__ModuleLoader__.load({
           ctx.slots.register(
             { name: 'sidebar.panellist', id: PANEL_ID, order: 12, locale: NS, label: () => t('panel') },
             PanelIcon,
+          ),
+        )
+
+        ctx.slots.inject('sidebar.panellist.trailing', () =>
+          ctx.slots.register(
+            { name: 'sidebar.panellist.trailing', id: PANEL_ID, order: 12, locale: NS },
+            (props) => h(SidebarTrailing, { ...props, t }),
           ),
         )
 

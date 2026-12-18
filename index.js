@@ -986,6 +986,23 @@ export function apply(ctx) {
           return
         }
 
+        /* ---- 侧边栏实时速度：只读引擎 /stats，不碰 WSL/UNC，轻量 ---- */
+        if (url.pathname === `${ROUTE_PREFIX}/live` && req.method === 'GET') {
+          try {
+            const stat = await radFetch('/stats', {}, 2500)
+            sendJson(res, 200, {
+              online: true,
+              inFlight: stat.in_flight ?? 0,
+              running: stat.running ?? 0,
+              prefillTps: typeof stat.prefill_tps === 'number' ? stat.prefill_tps : null,
+              decodeTps: typeof stat.decode_tps === 'number' ? stat.decode_tps : null,
+            })
+          } catch {
+            sendJson(res, 200, { online: false, inFlight: 0, running: 0, prefillTps: null, decodeTps: null })
+          }
+          return
+        }
+
         /* ---- 设置总览 ---- */
         if (url.pathname === `${ROUTE_PREFIX}/settings` && req.method === 'GET') {
           sendJson(res, 200, await buildSettingsPayload())
