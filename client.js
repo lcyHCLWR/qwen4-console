@@ -207,6 +207,13 @@ window.__ModuleLoader__.load({
         installRunning: '安装中',
         installReboot: '需要重启电脑：登录后会自动续装（也可以重新点安装）',
         installLog: '安装日志',
+        logSource: '日志来源',
+        logServer: '服务日志（Radiance）',
+        logInstallEmpty: '还没有安装日志',
+        logServerEmpty: '还没有服务日志（Radiance 还没启动过）',
+        logWslOff: 'WSL 未运行，读不到服务日志',
+        logReadFailed: '读取服务日志失败',
+        logAutoRefresh: '每 2 秒自动刷新',
         installInstallerMissing: '插件里缺少 installer 文件夹，无法自动安装',
         instNeedWsl: 'WSL 还没装：其余项按全新安装处理（检测以 WSL 能启动为前提）。',
         inst_wsl: 'WSL 与 Ubuntu-24.04',
@@ -399,6 +406,13 @@ window.__ModuleLoader__.load({
         installRunning: 'Installing',
         installReboot: 'A reboot is needed; the install resumes automatically after sign-in (or run it again)',
         installLog: 'Install log',
+        logSource: 'Log source',
+        logServer: 'Server log (Radiance)',
+        logInstallEmpty: 'No install log yet',
+        logServerEmpty: 'No server log yet (Radiance has not started)',
+        logWslOff: 'WSL is not running; server log is unavailable',
+        logReadFailed: 'Could not read server log',
+        logAutoRefresh: 'Auto-refreshes every 2 s',
         installInstallerMissing: 'The plugin is missing its installer folder; automatic installation is unavailable',
         instNeedWsl: 'WSL is not installed: the other items are treated as a fresh install (detection needs WSL to boot).',
         inst_wsl: 'WSL and Ubuntu-24.04',
@@ -461,6 +475,11 @@ window.__ModuleLoader__.load({
 .q4c-inline { display: flex; align-items: center; gap: 10px; }
 .q4c-meta { font-size: 11.5px; color: var(--dsw-alias-label-tertiary, #777); word-break: break-all; margin-top: 6px; }
 .q4c-test-out { margin-top: 8px; padding: 10px 12px; border-radius: 8px; border: .5px solid var(--dsw-alias-border-l2, #333); background: var(--dsw-alias-bg-layer-2, #202020); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
+.q4c-log-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+.q4c-log-head .q4c-label { margin: 0; font-weight: 500; }
+.q4c-log-head .q4c-select { width: auto; min-width: 150px; max-width: none; padding: 4px 8px; font-size: 12.5px; }
+.q4c-logbox { margin-top: 0; max-height: 230px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; }
+.q4c-logbox[data-empty="true"] { color: var(--dsw-alias-label-tertiary, #888); }
 .q4c-toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 10000; padding: 9px 18px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2, #1f1f1f); border: .5px solid var(--dsw-alias-border-l2, #333); color: var(--dsw-alias-label-primary, #eee); font-size: 13.5px; box-shadow: 0 6px 24px rgba(0,0,0,.35); max-width: 80vw; }
 .q4c-toast[data-ok="false"] { color: var(--dsw-alias-state-error-primary, #f85149); }
 .q4c-spinner { display: inline-block; width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--dsw-alias-border-l2, #555); border-top-color: var(--dsw-alias-accent-primary, #4a8fe2); animation: q4c-spin .9s linear infinite; vertical-align: -2px; margin-right: 6px; }
@@ -863,6 +882,116 @@ window.__ModuleLoader__.load({
         log && log.exists && log.lines.length
           ? h('div', { className: 'q4c-test-out', style: { maxHeight: 180 } }, log.lines.join('\n'))
           : h('div', { className: 'q4c-hint' }, t('diagNoLog')),
+      )
+    }
+
+    /* ---- 日志来源选择：安装日志 / Radiance 服务日志（尾部，自动刷新） ---- */
+
+    const LOG_SOURCE_KEY = 'qwen4-console.logSource'
+
+    function LogViewer({ t, installLog, wslRunning }) {
+      const [source, setSource] = React.useState(() => {
+        try {
+          return window.localStorage.getItem(LOG_SOURCE_KEY) === 'server' ? 'server' : 'install'
+        } catch {
+          return 'install'
+        }
+      })
+      const [serverLog, setServerLog] = React.useState({ exists: false, lines: [], error: null })
+      const [loading, setLoading] = React.useState(false)
+      const boxRef = React.useRef(null)
+      const stickRef = React.useRef(true)
+
+      React.useEffect(() => {
+        try { window.localStorage.setItem(LOG_SOURCE_KEY, source) } catch { /* 留不住选择也无妨 */ }
+      }, [source])
+
+      React.useEffect(() => {
+        if (source !== 'server') return undefined
+        let cancelled = false
+        const tick = async () => {
+          if (document.hidden) return
+          try {
+            const data = await getJson('/logtail?lines=200')
+            if (!cancelled) {
+              setServerLog({ exists: data?.exists === true, lines: Array.isArray(data?.lines) ? data.lines : [], error: null })
+            }
+          } catch (error) {
+            if (!cancelled) {
+              setServerLog((prev) => ({ ...prev, exists: false, lines: [], error: error?.message ?? String(error) }))
+            }
+          }
+        }
+        void tick()
+        const timer = setInterval(tick, 2000)
+        return () => { cancelled = true; clearInterval(timer) }
+      }, [source])
+
+      const lines = source === 'server' ? serverLog.lines : installLog
+      React.useEffect(() => {
+        const el = boxRef.current
+        if (el && stickRef.current) el.scrollTop = el.scrollHeight
+      }, [source, lines])
+
+      const manualRefresh = async () => {
+        setLoading(true)
+        stickRef.current = true
+        try {
+          const data = await getJson('/logtail?lines=200')
+          setServerLog({ exists: data?.exists === true, lines: Array.isArray(data?.lines) ? data.lines : [], error: null })
+        } catch (error) {
+          setServerLog((prev) => ({ ...prev, exists: false, lines: [], error: error?.message ?? String(error) }))
+        } finally {
+          setLoading(false)
+        }
+      }
+
+      const onScroll = () => {
+        const el = boxRef.current
+        if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+      }
+
+      let text
+      let empty = false
+      if (lines.length > 0) {
+        text = lines.join('\n')
+      } else {
+        empty = true
+        if (source === 'install') text = t('logInstallEmpty')
+        else if (serverLog.error) text = `${t('logReadFailed')}: ${serverLog.error}`
+        else if (wslRunning === false) text = t('logWslOff')
+        else text = t('logServerEmpty')
+      }
+
+      return h('div', null,
+        h('div', { className: 'q4c-log-head' },
+          h('label', { className: 'q4c-label', htmlFor: 'q4c-log-source' }, t('logSource')),
+          h('select', {
+            id: 'q4c-log-source',
+            className: 'q4c-select',
+            value: source,
+            'aria-label': t('logSource'),
+            onChange: (event) => {
+              stickRef.current = true
+              setSource(event.target.value === 'server' ? 'server' : 'install')
+            },
+          },
+            h('option', { value: 'install' }, t('installLog')),
+            h('option', { value: 'server' }, t('logServer')),
+          ),
+          source === 'server'
+            ? h('button', { type: 'button', className: 'q4c-btn', disabled: loading, onClick: () => { void manualRefresh() } },
+              loading ? h('span', { className: 'q4c-spinner' }) : null, t('refresh'))
+            : null,
+          source === 'server' ? h('span', { className: 'q4c-hint', style: { margin: 0 } }, t('logAutoRefresh')) : null,
+        ),
+        h('div', {
+          ref: boxRef,
+          className: 'q4c-test-out q4c-logbox',
+          'data-empty': empty ? 'true' : 'false',
+          style: { marginTop: 0, maxHeight: 230 },
+          onScroll,
+        }, text),
       )
     }
 
@@ -1377,12 +1506,7 @@ window.__ModuleLoader__.load({
           installStatus?.state?.rebootPending
             ? h('div', { className: 'q4c-hint', style: { marginTop: 8 } }, t('installReboot'))
             : null,
-          installLog.length > 0
-            ? h('div', null,
-              h('div', { className: 'q4c-hint', style: { marginTop: 10, marginBottom: 2 } }, t('installLog')),
-              h('div', { className: 'q4c-test-out', style: { maxHeight: 150, marginTop: 0 } }, installLog.join('\n')),
-            )
-            : null,
+          h(LogViewer, { t, installLog, wslRunning: status?.wslRunning }),
         ),
 
         /* 服务卡片 */

@@ -32,7 +32,7 @@
 import { freemem, homedir, networkInterfaces, totalmem } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 
@@ -769,6 +769,35 @@ async function wslRunning() {
   }
 }
 
+const RADIANCE_LOG_TAIL_BYTES = 512 * 1024
+const RADIANCE_LOG_TAIL_MAX_LINES = 500
+
+/** 读 Radiance 引擎日志尾部（只读文件末尾一段，不把整份大日志拉进来）。 */
+function radianceLogTail(maxLines) {
+  try {
+    const file = join(WSL_OPT, 'logs', 'radiance.log')
+    const size = statSync(file).size
+    const start = Math.max(0, size - RADIANCE_LOG_TAIL_BYTES)
+    const buffer = Buffer.alloc(size - start)
+    const fd = openSync(file, 'r')
+    try {
+      readSync(fd, buffer, 0, buffer.length, start)
+    } finally {
+      closeSync(fd)
+    }
+    let text = buffer.toString('utf8')
+    // 从文件中间开始读时，第一行可能只剩半行；扔掉它。
+    if (start > 0) {
+      const newline = text.indexOf('\n')
+      if (newline >= 0) text = text.slice(newline + 1)
+    }
+    const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '')
+    return { exists: true, lines: lines.slice(-maxLines) }
+  } catch {
+    return { exists: false, lines: [] }
+  }
+}
+
 /* 等 WSL 状态变成想要的样子（启停命令返回时状态可能还没落定）：最多等 timeoutMs。 */
 async function waitForWsl(want, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs
@@ -1215,19 +1244,15 @@ export function apply(ctx) {
           return
         }
 
-        /* ---- 引擎日志尾部（加载失败诊断用） ---- */
+        /* ---- 引擎日志尾部（加载失败诊断 / 服务日志选择共用）；?lines=200 可调行数 ---- */
         if (url.pathname === `${ROUTE_PREFIX}/logtail` && req.method === 'GET') {
-          let lines = []
-          let exists = false
+          const askedLines = Number.parseInt(url.searchParams.get('lines') ?? '', 10)
+          const maxLines = Number.isFinite(askedLines)
+            ? Math.max(1, Math.min(RADIANCE_LOG_TAIL_MAX_LINES, askedLines))
+            : 25
           // UNC 读日志会唤醒已关闭的 WSL：WSL 没在运行就不读
-          if (await wslRunning()) {
-            try {
-              const text = readFileSync(join(WSL_OPT, 'logs', 'radiance.log'), 'utf8')
-              exists = true
-              lines = text.split(/\r?\n/).filter((l) => l.trim() !== '').slice(-25)
-            } catch { /* 日志还没有 */ }
-          }
-          sendJson(res, 200, { exists, lines })
+          const tail = (await wslRunning()) ? radianceLogTail(maxLines) : { exists: false, lines: [] }
+          sendJson(res, 200, tail)
           return
         }
 
