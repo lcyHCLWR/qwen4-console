@@ -1,6 +1,6 @@
 {
   "name": "qwen4-console",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "private": true,
   "type": "module",
   "description": "Qwen4 调试台：本地 Radiance 后端两个 Qwen4 模型的中文调试面板。",

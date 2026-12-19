@@ -63,6 +63,9 @@ window.__ModuleLoader__.load({
         phaseModel: '加载模型（权重 + KV）',
         phaseSave: '保存缓存并退出',
         phaseFinish: '收尾',
+        phaseWsl: '启动 WSL 虚拟机',
+        phaseWslDown: '关闭 WSL 虚拟机',
+        progElapsed: '已用 {s}s',
         coldPrefill: '冷启动预填充：本轮前缀命中 {pct}%，首 token 要等几十秒到一分钟（引擎重启后缓存清零）',
         memTitle: '权重分布（内存账本）',
         memVram: '显存',
@@ -267,6 +270,9 @@ window.__ModuleLoader__.load({
         phaseModel: 'Loading model (weights + KV)',
         phaseSave: 'Saving cache and exiting',
         phaseFinish: 'Finishing up',
+        phaseWsl: 'Booting the WSL VM',
+        phaseWslDown: 'Shutting the WSL VM down',
+        progElapsed: '{s}s elapsed',
         coldPrefill: 'Cold-start prefill: this turn\'s prefix hit {pct}% — first token takes tens of seconds (prefix cache reset after engine restart)',
         memTitle: 'Weight placement (memory ledger)',
         memVram: 'VRAM',
@@ -741,7 +747,7 @@ window.__ModuleLoader__.load({
           ? h('div', { style: { marginTop: 10 } },
             h('div', { style: { fontSize: 12.5, marginBottom: 4, display: 'flex', justifyContent: 'space-between' } },
               h('span', null, t(`phase${loadProgress.phase}`)),
-              h('b', null, `${loadProgress.pct}%`),
+              h('b', null, `${loadProgress.pct}% · ${t('progElapsed', { s: loadProgress.elapsedS ?? 0 })}`),
             ),
             h('div', { className: 'q4c-bar' }, h('div', { style: { width: `${loadProgress.pct}%` } })),
           )
@@ -1182,11 +1188,13 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true; clearInterval(timer) }
       }, [])
 
-      // 「加载此模型」期间 1 秒轮询（诊断卡靠它：不够就 150 秒弹提醒）；
-      // 有请求在飞（in_flight > 0）时也轮询：对话期间速度实时跟着走，
-      // 结束后再读一次捕获终值（宿主端残留缓存兜底）；空闲时 3 秒一次，保证 WSL / Radiance 小灯不滞后。
+      // 「加载此模型」/ 有任务在跑（progress 非空）/ 有请求在飞（in_flight > 0）期间 1 秒轮询，
+      // 进度条与诊断卡靠它；结束后再读一次捕获终值（宿主端残留缓存兜底）；
+      // 空闲时 3 秒一次，保证 WSL / Radiance 小灯不滞后。
       const statusActive = pending !== null || (status?.inFlight ?? 0) > 0
         || busy.wslStart === true || busy.wslStop === true
+        || busy.start === true || busy.stop === true
+        || status?.progress != null
       const pollMs = statusActive ? POLL_MS_ACTIVE : 3000
       React.useEffect(() => {
         let cancelled = false
@@ -1322,7 +1330,7 @@ window.__ModuleLoader__.load({
               startAt.current = Date.now()
               setPending({ key, phase: 'unload' })
               showToast(t('stopping'))
-              await postJson('/stop', {})
+              await postJson('/stop', { key })
               setPending(null)
               // 乐观置离线：堵 refreshAfter 落地前 ~1s 的旧状态窗口，
               // 否则此时点加载会被误判成「已驻留」又走一遍卸载
@@ -1495,22 +1503,11 @@ window.__ModuleLoader__.load({
         ? Math.min(1, status.kvTokensUsed / status.kvTokensTotal)
         : 0
       const elapsed = startAt.current ? Math.floor((Date.now() - startAt.current) / 1000) : 0
-      // 加载/卸载进度条：阶段标签取实时信号（引擎在线/模型驻留），百分比 = 耗时/预估（封顶 94%，完成即消失）
-      let loadProgress = null
-      if (pending) {
-        const progEntry = settings?.models.find((m) => m.key === pending.key)
-        if (progEntry) {
-          const est = pending.phase === 'load' ? 105 : 95
-          const secs = startAt.current ? (Date.now() - startAt.current) / 1000 : 0
-          const pct = Math.min(94, Math.round((secs / est) * 94))
-          const phase = pending.phase === 'load'
-            ? (status?.model === progEntry.name ? 'Finish' : (status?.online === true ? 'Model' : 'Engine'))
-            : (status?.online === true ? 'Save' : 'Finish')
-          loadProgress = { phase, pct }
-        }
-      }
-      const transitioning = busy.start === true || busy.stop === true ||
-        Object.values(busy.load ?? {}).some(Boolean) || Object.values(busy.switch ?? {}).some(Boolean)
+      // 进度条统一由宿主任务进度驱动（信号驱动的阶段切换 + 按预估加权的百分比）：
+      // progress 带模型 key → 显示在该模型卡片上；不带 key（引擎/WSL 级操作）→ 显示在服务卡片上。
+      const prog = status?.progress ?? null
+      const modelProg = prog && prog.key != null ? prog : null
+      const serviceProg = prog && prog.key == null ? prog : null
       const installMissing = installInfo ? installInfo.items.filter((item) => !item.ok) : []
       const installLog = installStatus?.logTail?.length ? installStatus.logTail : (installInfo?.logTail ?? [])
 
@@ -1626,43 +1623,51 @@ window.__ModuleLoader__.load({
                 : null,
             )
             : h('div', { className: 'q4c-hint' }, t('offline')),
+          // 引擎/WSL 级操作的进度条（启动/停止 Radiance、启动/关闭 WSL）。
+          serviceProg
+            ? h('div', { style: { marginTop: 10 } },
+              h('div', { style: { fontSize: 12.5, marginBottom: 4, display: 'flex', justifyContent: 'space-between' } },
+                h('span', null, t(`phase${serviceProg.phase}`)),
+                h('b', null, `${serviceProg.pct}% · ${t('progElapsed', { s: serviceProg.elapsedS ?? 0 })}`),
+              ),
+              h('div', { className: 'q4c-bar' }, h('div', { style: { width: `${serviceProg.pct}%` } })),
+            )
+            : null,
           h('div', { className: 'q4c-btnrow' },
             status?.online
               ? h('button', {
                 type: 'button',
                 className: 'q4c-btn',
                 'data-danger': 'true',
-                disabled: busy.stop === true,
+                disabled: busy.stop === true || serviceProg?.kind === 'unload',
                 onClick: stopService,
-              }, busy.stop === true ? h('span', { className: 'q4c-spinner' }) : null, busy.stop === true ? t('stopping') : t('stopService'))
+              }, busy.stop === true || serviceProg?.kind === 'unload' ? h('span', { className: 'q4c-spinner' }) : null,
+                busy.stop === true || serviceProg?.kind === 'unload' ? t('stopping') : t('stopService'))
               : h('button', {
                 type: 'button',
                 className: 'q4c-btn',
                 'data-primary': 'true',
-                disabled: busy.start === true,
+                disabled: busy.start === true || serviceProg?.kind === 'engine-start',
                 title: t('startServiceHint'),
                 onClick: startService,
-              }, busy.start === true ? h('span', { className: 'q4c-spinner' }) : null,
-                busy.start === true
+              }, busy.start === true || serviceProg?.kind === 'engine-start' ? h('span', { className: 'q4c-spinner' }) : null,
+                busy.start === true || serviceProg?.kind === 'engine-start'
                   ? `${t('starting')} ${t('startElapsed', { s: elapsed })}`
                   : t('startService')),
-            transitioning && !busy.start
-              ? h('span', { className: 'q4c-progress' }, h('span', { className: 'q4c-spinner' }), `${t('starting')} ${t('startElapsed', { s: elapsed })}`)
-              : null,
             h('button', {
               type: 'button',
               className: 'q4c-btn',
-              disabled: busy.wslStart === true,
+              disabled: busy.wslStart === true || serviceProg?.kind === 'wsl-start',
               title: t('wslStartHint'),
               onClick: wslStart,
-            }, busy.wslStart === true ? h('span', { className: 'q4c-spinner' }) : null, t('wslStart')),
+            }, busy.wslStart === true || serviceProg?.kind === 'wsl-start' ? h('span', { className: 'q4c-spinner' }) : null, t('wslStart')),
             h('button', {
               type: 'button',
               className: 'q4c-btn',
-              disabled: busy.wslStop === true,
+              disabled: busy.wslStop === true || serviceProg?.kind === 'wsl-stop',
               title: t('wslStopHint'),
               onClick: wslStop,
-            }, busy.wslStop === true ? h('span', { className: 'q4c-spinner' }) : null, t('wslStop')),
+            }, busy.wslStop === true || serviceProg?.kind === 'wsl-stop' ? h('span', { className: 'q4c-spinner' }) : null, t('wslStop')),
           ),
           status?.online
             ? h('div', { className: 'q4c-hint', style: { marginTop: 8 } }, t('stopUnloadHint'))
@@ -1764,7 +1769,7 @@ window.__ModuleLoader__.load({
                     test: busy.test?.[entry.key] === true,
                   },
                   pendingPhase: pending?.key === entry.key ? pending.phase : null,
-                  loadProgress: pending?.key === entry.key ? loadProgress : null,
+                  loadProgress: modelProg && modelProg.key === entry.key ? modelProg : null,
                   testResult: tests[entry.key] ?? null,
                 })
               return [

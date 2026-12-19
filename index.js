@@ -627,6 +627,134 @@ function readWslMem() {
   return null
 }
 
+/* ------------------------------------------------------------------ *
+ * 进行中任务进度：调试台所有进度条的数据源
+ *
+ * 路由开始跨进程动作时 setTask；collectStatus 用自己的探测结果
+ * （WSL 在跑 / 引擎 /health / 驻留模型）判定每个阶段的完成信号并
+ * 算百分比。信号是「锁存」的：一旦满足，该阶段在任务剩余时间里
+ * 保持完成，进度不会倒退。百分比 = 各阶段按预估秒数加权，当前
+ * 阶段内按时间（卸载存档阶段还叠加缓存文件实际增长）推进。
+ * ------------------------------------------------------------------ */
+
+let activeTask = null
+
+function setTask(kind, key = null) {
+  activeTask = { kind, key, startedAt: Date.now(), doneKeys: new Set(), phaseStartedAt: {} }
+  debugLog(`task: ${kind}${key ? ` ${key}` : ''} started`)
+}
+
+function clearTask(reason = '') {
+  if (activeTask) {
+    const t = activeTask
+    debugLog(`task: ${t.kind}${t.key ? ` ${t.key}` : ''} done${reason ? ` (${reason})` : ''} ${Math.round((Date.now() - t.startedAt) / 1000)}s`)
+  }
+  activeTask = null
+}
+
+/** 每种任务的阶段计划：est = 预估秒数（兼作权重），done = 完成信号。 */
+function taskPhases(task, signals) {
+  const name = task.key ? MODELS.find((m) => m.key === task.key)?.name ?? null : null
+  switch (task.kind) {
+    case 'load':
+      // 冷启动 = WSL + 引擎 + 权重；引擎已在跑（原地唤醒/切换）时
+      // 前两个阶段的信号立即满足，锁存后直接进「加载模型」阶段。
+      return [
+        { key: 'Wsl', est: 25, done: signals.wslUp },
+        { key: 'Engine', est: 60, done: signals.healthOnline },
+        { key: 'Model', est: 90, done: name !== null && signals.residentName === name },
+      ]
+    case 'engine-start':
+      return [
+        { key: 'Wsl', est: 25, done: signals.wslUp },
+        { key: 'Engine', est: 60, done: signals.healthOnline },
+      ]
+    case 'switch':
+      // 切换模型：先停旧引擎（等存档），再拉新引擎、装新权重。
+      // 阶段按顺序锁存：HealthOnline 在任务开始时就是 true（旧引擎），
+      // 但 Engine 阶段要等 Save 阶段完成后才认这个信号。
+      return [
+        { key: 'Save', est: 130, done: !signals.healthOnline },
+        { key: 'Engine', est: 60, done: signals.healthOnline },
+        { key: 'Model', est: 90, done: name !== null && signals.residentName === name },
+      ]
+    case 'unload':
+      // 优雅停止：等前缀缓存存档写完引擎才退出（最长 180s）。
+      return [{ key: 'Save', est: 130, done: !signals.healthOnline }]
+    case 'wsl-start':
+      return [{ key: 'Wsl', est: 25, done: signals.wslUp }]
+    case 'wsl-stop':
+      return [{ key: 'WslDown', est: 20, done: !signals.wslUp }]
+    default:
+      return null
+  }
+}
+
+/** 存档阶段的真实信号：prefix-cache 归档文件（含 .tmp）的实际增长。 */
+function saveArchiveFrac(modelKey) {
+  try {
+    const text = readState().yamlCache?.[modelKey]
+    if (!text) return 0
+    const save = /^\s*prefix-cache-save:\s*(\S+)/m.exec(text)?.[1]
+    const mib = Number.parseInt(/^\s*prefix-cache-mib:\s*(\d+)/m.exec(text)?.[1] ?? '', 10)
+    if (!save || !Number.isFinite(mib) || mib <= 0) return 0
+    const base = join(WSL_OPT, '..', save.replace(/^\//, ''))
+    let size = 0
+    for (const candidate of [base, `${base}.tmp`]) {
+      try { size = Math.max(size, statSync(candidate).size) } catch { /* 文件还没生成 */ }
+    }
+    return Math.min(1, size / (mib * 1024 ** 2))
+  } catch {
+    return 0
+  }
+}
+
+const TASK_MAX_MS = 600000
+
+/** 由 collectStatus 调用：算当前任务的进度；全部阶段完成 → 清任务回 null。 */
+function computeTaskProgress(signals) {
+  const task = activeTask
+  if (!task) return null
+  if (Date.now() - task.startedAt > TASK_MAX_MS) { clearTask('timeout'); return null }
+  const phases = taskPhases(task, signals)
+  if (!phases || phases.length === 0) return null
+  // 锁存按顺序：一个阶段只有在前面的阶段都完成后才认自己的信号，
+  // 避免「信号本来就该是 true」（如切换时旧引擎还在线）造成阶段跳过。
+  let allPrevDone = true
+  for (const phase of phases) {
+    if (phase.done && allPrevDone && !task.doneKeys.has(phase.key)) task.doneKeys.add(phase.key)
+    if (!task.doneKeys.has(phase.key)) allPrevDone = false
+  }
+  const totalEst = phases.reduce((sum, phase) => sum + phase.est, 0)
+  let accEst = 0
+  let current = null
+  for (const phase of phases) {
+    if (task.doneKeys.has(phase.key)) { accEst += phase.est; continue }
+    current = phase
+    break
+  }
+  if (!current) { clearTask('done'); return null }
+  if (task.phaseStartedAt[current.key] === undefined) task.phaseStartedAt[current.key] = Date.now()
+  const elapsedInPhase = (Date.now() - task.phaseStartedAt[current.key]) / 1000
+  let frac = Math.min(1, elapsedInPhase / current.est)
+  // 存档阶段：缓存文件实际增长比纯计时准（写得快就少走时）。
+  if (current.key === 'Save') {
+    // 存档文件属于「正在停的那个引擎」：切换时 = 旧模型（residentName），
+    // 服务卡「停止 Radiance」不带 key = 当前驻留模型；都不行才算不了。
+    const residentKey = MODELS.find((m) => m.name === signals.residentName)?.key ?? null
+    const saveKey = task.kind === 'switch' ? (residentKey ?? task.key) : (task.key ?? residentKey)
+    if (saveKey) frac = Math.max(frac, saveArchiveFrac(saveKey))
+  }
+  const pct = Math.min(99, Math.round(((accEst + frac * current.est) / totalEst) * 99))
+  return {
+    kind: task.kind,
+    key: task.key,
+    phase: current.key,
+    pct,
+    elapsedS: Math.floor((Date.now() - task.startedAt) / 1000),
+  }
+}
+
 let lastLoggedWslState = null
 async function collectStatus() {
   const wslUp = await wslRunning()
@@ -704,7 +832,10 @@ async function collectStatus() {
   }
   if (!modelFootprint) modelFootprint = st.lastModelFootprint ?? null
   if (stDirty) writeState(st)
+  // 进行中任务进度：信号取本轮探测结果（WSL 在跑 / 引擎 /health / 驻留模型）。
+  const progress = computeTaskProgress({ wslUp, healthOnline: online, residentName: first?.id ?? null })
   return {
+    progress,
     online,
     wslRunning: wslUp,
     hostRamBytes: totalmem(),
@@ -1065,6 +1196,7 @@ export function apply(ctx) {
           if (body.restart === true) {
             const resident = await residentModelName()
             if (resident === model.name) {
+              setTask('load', model.key)
               await stopRadiance()
               await startRadiance(model)
               restarted = true
@@ -1105,8 +1237,29 @@ export function apply(ctx) {
           const explicit = body?.key != null
           const model = modelByKey(body?.key) ?? MODELS.find((entry) => entry.key === readState().lastStarted) ?? MODELS[0]
           const resident = await residentModelName()
-          if (resident !== null) {
+          if (resident !== null && (!explicit || resident === model.name)) {
             sendJson(res, 200, { ok: true, already: true, model: resident })
+            return
+          }
+          if (resident !== null && explicit && resident !== model.name) {
+            // 单实例切换：停旧模型（等存档 + 端口关死）再启新模型。
+            setTask('switch', model.key)
+            await stopRadiance()
+            const deadline = Date.now() + 20000
+            for (;;) {
+              try {
+                await radFetch('/health', {}, 2000)
+              } catch {
+                break
+              }
+              if (Date.now() >= deadline) break
+              await new Promise((resolve) => setTimeout(resolve, 1000))
+            }
+            const output = (await startRadiance(model)).stdout || ''
+            const state = readState()
+            state.lastStarted = model.key
+            writeState(state)
+            sendJson(res, 200, { ok: true, already: false, switched: true, key: model.key, output })
             return
           }
           if (await engineOnline()) {
@@ -1119,6 +1272,7 @@ export function apply(ctx) {
             // 「加载此模型」：引擎配置认识它 → 原地唤醒；不认识 → 用它自己的配置重启。
             const known = await knownModelNames()
             let output = ''
+            setTask('load', model.key)
             if (known.includes(model.name)) {
               await wakeModel(model)
             } else {
@@ -1132,6 +1286,7 @@ export function apply(ctx) {
             return
           }
           // 引擎没在跑：不带 key = 只拉引擎（跳过预热）；带 key = 加载该模型（预热触发加载）。
+          setTask(explicit ? 'load' : 'engine-start', explicit ? model.key : null)
           const output = await startRadiance(model, { skipWarmup: !explicit })
           const state = readState()
           state.lastStarted = model.key
@@ -1142,7 +1297,11 @@ export function apply(ctx) {
 
         /* ---- 停止 ---- */
         if (url.pathname === `${ROUTE_PREFIX}/stop` && req.method === 'POST') {
+          const body = await readJsonBody(req)
+          // 带 key = 从模型卡发起的卸载（进度条显示在模型卡）；不带 = 服务卡「停止 Radiance」。
+          setTask('unload', body?.key != null ? modelByKey(body.key)?.key ?? null : null)
           const output = await stopRadiance()
+          clearTask('route')
           sendJson(res, 200, { ok: true, output: output.stdout || output.stderr })
           return
         }
@@ -1153,6 +1312,7 @@ export function apply(ctx) {
           const model = modelByKey(body?.key)
           if (!model) throw Object.assign(new Error('未知的模型 key'), { statusCode: 400 })
           const resident = await residentModelName()
+          setTask('switch', model.key)
           let stopped = false
           if (resident !== null && resident !== model.name) {
             await stopRadiance()
@@ -1202,28 +1362,34 @@ export function apply(ctx) {
           // 光跑一条 true 的话，wsl.exe 一退出发行版约 10~20 秒后就会空闲停机，所以同时挂一个
           // 脱离会话的保活进程（sleep）；wsl --shutdown 时它自然一起结束。用锚定匹配避免重复挂。
           debugLog('wsl-start: begin')
+          setTask('wsl-start')
           try {
             await wslRun(['bash', '-c', "pgrep -f '^sleep 2147483000$' >/dev/null 2>&1 || (setsid nohup sleep 2147483000 >/dev/null 2>&1 &); sleep 1"], 60000)
             const reached = await waitForWsl(true, 15000)
             const running = await wslRunning()
             debugLog(`wsl-start: done reached=${reached} running=${running}`)
+            clearTask('route')
             sendJson(res, 200, { ok: true, running })
           } catch (error) {
             debugLog(`wsl-start: error ${error?.message ?? error}`)
+            clearTask('error')
             throw error
           }
           return
         }
         if (url.pathname === `${ROUTE_PREFIX}/wsl-stop` && req.method === 'POST') {
           debugLog('wsl-stop: begin')
+          setTask('wsl-stop')
           try {
             await execFileAsync('wsl.exe', ['--shutdown'], { timeout: 30000 })
             const reached = await waitForWsl(false, 15000)
             const running = await wslRunning()
             debugLog(`wsl-stop: done reached=${reached} running=${running}`)
+            clearTask('route')
             sendJson(res, 200, { ok: true, running })
           } catch (error) {
             debugLog(`wsl-stop: error ${error?.message ?? error}`)
+            clearTask('error')
             throw error
           }
           return
